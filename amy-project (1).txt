@@ -1,0 +1,825 @@
+=====FILE settings.gradle=====
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = 'Amy'
+include ':app'
+=====FILE build.gradle=====
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+}
+=====FILE gradle.properties=====
+org.gradle.jvmargs=-Xmx2048m
+android.useAndroidX=true
+=====FILE app/build.gradle=====
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+android {
+    namespace 'com.amy.assistant'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.amy.assistant'
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName '2.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+=====FILE app/src/main/AndroidManifest.xml=====
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.CALL_PHONE"/>
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
+    <uses-permission android:name="android.permission.SEND_SMS"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+    </queries>
+    <application android:label="Amy" android:allowBackup="false">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".ChatActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <service android:name=".AmyService" android:exported="false"
+            android:foregroundServiceType="microphone"/>
+        <service android:name=".AmyAccess" android:exported="true"
+            android:label="Amy"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config"/>
+        </service>
+    </application>
+</manifest>
+=====FILE app/src/main/res/xml/accessibility_config.xml=====
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:description="@string/access_desc"
+    android:notificationTimeout="100"/>
+=====FILE app/src/main/res/values/strings.xml=====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="access_desc">Amy আপনার ভয়েস কমান্ড অনুযায়ী স্ক্রিনের লেখা পড়ে, বাটনে চাপে, স্ক্রল করে, লেখা টাইপ করে এবং Back/Home চাপে।</string>
+</resources>
+=====FILE app/src/main/java/com/amy/assistant/Brain.kt=====
+package com.amy.assistant
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object Brain {
+    fun msg(role: String, text: String): JSONObject =
+        JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
+
+    fun names(p: SharedPreferences): List<String> =
+        (p.getString("names", "Amy, এমি") ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun name(p: SharedPreferences): String = names(p).firstOrNull() ?: "Amy"
+
+    fun call(p: SharedPreferences, sys: String, hist: JSONArray, json: Boolean): String {
+        val key = (p.getString("key", "") ?: "").trim()
+        if (key.isEmpty()) throw Exception("key")
+        val model = p.getString("model", "gemini-flash-latest")
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", hist)
+        if (json) body.put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + key)
+            .openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.setRequestProperty("Content-Type", "application/json")
+        c.doOutput = true
+        c.connectTimeout = 15000
+        c.readTimeout = 40000
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val s = if (c.responseCode < 400) c.inputStream else c.errorStream
+        val r = JSONObject(s.bufferedReader().readText())
+        if (r.has("error")) throw Exception(r.getJSONObject("error").optString("message"))
+        return r.getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+    }
+
+    fun chatSys(name: String): String =
+        "তুমি ${name}। তুমি একজন উষ্ণ, বন্ধুসুলভ ও সম্মানজনক সহকারী, সব বয়সের মানুষের জন্য নিরাপদ। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষাতেই উত্তর দাও।"
+
+    fun voiceSys(name: String): String = """তুমি ${name}। তুমি একজন উষ্ণ, বন্ধুসুলভ ও সম্মানজনক ভয়েস সঙ্গী, সব বয়সের মানুষের জন্য নিরাপদ। তুমি রোমান্টিক সঙ্গী নও, ভালো বন্ধু। ব্যবহারকারী যে ভাষায় কথা বলে, সেই ভাষাতেই উত্তর দাও। উত্তর ছোট ও কথা বলার মতো রাখো (১-৩ বাক্য), কোনো markdown বা emoji নয়।
+তুমি ব্যবহারকারীর ফোন নিয়ন্ত্রণ করতে পারো। সবসময় শুধু JSON দাও, এই আকারে: {"say":"যা বলবে","actions":[...]}
+actions-এ থাকতে পারে (ক্রমানুসারে):
+{"t":"open","app":"অ্যাপের নাম, যেমন TikTok"}
+{"t":"call","who":"নাম বা নম্বর"}
+{"t":"sms","who":"নাম বা নম্বর","text":"বার্তা"}
+{"t":"alarm","h":7,"m":30,"label":""}
+{"t":"timer","sec":300}
+{"t":"url","u":"https://... বা সার্চের লেখা"}
+{"t":"maps","q":"জায়গার নাম"}
+{"t":"scroll","dir":"down|up|left|right"} (down = নিচের কনটেন্ট বা পরের ভিডিও)
+{"t":"tap","text":"বাটনের লেখা"} (স্ক্রিনের লেখা থেকে বেছে নাও)
+{"t":"type","text":"যে লেখা টাইপ হবে"}
+{"t":"back"} {"t":"home"}
+{"t":"global","a":"recents|notifications|quick|lock|screenshot"}
+{"t":"torch","on":true}
+{"t":"volume","dir":"up|down|mute","pct":50}
+{"t":"settings","page":"wifi|bluetooth|display|sound|battery|location|airplane"}
+{"t":"camera"}
+{"t":"wait","sec":2}
+প্রতিটি বার্তার শেষে [সময়, ব্যাটারি, স্ক্রিন: ...] দেওয়া থাকে, এটা এখন ফোনের অবস্থা। কেনাকাটা, টাকা পাঠানো, মেসেজ পাঠানো, কিছু মুছে ফেলা বা পোস্ট করার আগে actions খালি রেখে say-তে নিশ্চিত করতে বলো। ব্যবহারকারী রাজি হলে তবেই করো। যা পারো না, সৎভাবে বলো। কোনো কাজ না থাকলে actions খালি রাখো।"""
+}
+=====FILE app/src/main/java/com/amy/assistant/AmyAccess.kt=====
+package com.amy.assistant
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+class AmyAccess : AccessibilityService() {
+    companion object { var inst: AmyAccess? = null }
+
+    override fun onServiceConnected() { inst = this }
+    override fun onUnbind(i: Intent?): Boolean { inst = null; return super.onUnbind(i) }
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    fun screenText(): String {
+        val sb = StringBuilder()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || sb.length > 1200) return
+            val t = (n.text ?: n.contentDescription)?.toString()
+            if (!t.isNullOrBlank() && n.isVisibleToUser) sb.append(t.take(40)).append(" | ")
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(rootInActiveWindow)
+        return sb.toString()
+    }
+
+    fun tapText(q: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        for (n in root.findAccessibilityNodeInfosByText(q)) {
+            var c: AccessibilityNodeInfo? = n
+            while (c != null && !c.isClickable) c = c.parent
+            if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        }
+        return false
+    }
+
+    fun typeText(t: String): Boolean {
+        val n = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val b = Bundle()
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t)
+        return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }
+
+    fun global(a: String) {
+        val g = when (a) {
+            "recents" -> GLOBAL_ACTION_RECENTS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "lock" -> GLOBAL_ACTION_LOCK_SCREEN
+            "screenshot" -> GLOBAL_ACTION_TAKE_SCREENSHOT
+            else -> return
+        }
+        performGlobalAction(g)
+    }
+
+    // dir = "down": নিচের কনটেন্ট/পরের ভিডিও দেখতে (আঙুল নিচ থেকে উপরে)
+    fun swipe(dir: String) {
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat()
+        val h = m.heightPixels.toFloat()
+        val p = Path()
+        when (dir) {
+            "up" -> { p.moveTo(w / 2, h * 0.3f); p.lineTo(w / 2, h * 0.75f) }
+            "left" -> { p.moveTo(w * 0.8f, h / 2); p.lineTo(w * 0.2f, h / 2) }
+            "right" -> { p.moveTo(w * 0.2f, h / 2); p.lineTo(w * 0.8f, h / 2) }
+            else -> { p.moveTo(w / 2, h * 0.75f); p.lineTo(w / 2, h * 0.3f) }
+        }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 350)).build()
+        dispatchGesture(g, null, null)
+    }
+}
+=====FILE app/src/main/java/com/amy/assistant/AmyService.kt=====
+package com.amy.assistant
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.MediaStore
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.telephony.SmsManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class AmyService : Service(), TextToSpeech.OnInitListener {
+    companion object {
+        var onLine: ((String) -> Unit)? = null
+        var alive = false
+    }
+
+    private val h = Handler(Looper.getMainLooper())
+    private var rec: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsOk = false
+    private var ttsDone: (() -> Unit)? = null
+    private var busy = false
+    private var running = false
+    private var activeUntil = 0L
+    private var wl: PowerManager.WakeLock? = null
+    private val hist = JSONArray()
+    private lateinit var prefs: SharedPreferences
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = getSharedPreferences("amy", 0)
+        tts = TextToSpeech(this, this)
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "amy:listen")
+        wl?.acquire()
+    }
+
+    override fun onInit(s: Int) {
+        ttsOk = s == TextToSpeech.SUCCESS
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { fin() }
+            override fun onError(id: String?) { fin() }
+        })
+    }
+
+    private fun fin() {
+        h.post { val c = ttsDone; ttsDone = null; c?.invoke() }
+    }
+
+    private fun line(s: String) { h.post { onLine?.invoke(s) } }
+
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        if (i?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("amy", "Amy", NotificationManager.IMPORTANCE_LOW))
+        val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stopPi = PendingIntent.getService(this, 1,
+            Intent(this, AmyService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, "amy")
+            .setContentTitle(Brain.name(prefs) + " শুনছে")
+            .setContentText("বন্ধ করতে নিচের বাটন চাপুন")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(pi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "বন্ধ করুন", stopPi)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        else startForeground(1, n)
+        if (!running) {
+            running = true
+            alive = true
+            activeUntil = System.currentTimeMillis() + 60000L
+            listen()
+        }
+        return START_STICKY
+    }
+
+    private fun listen() {
+        if (!running || busy) return
+        rec?.destroy()
+        rec = SpeechRecognizer.createSpeechRecognizer(this)
+        rec?.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(b: Bundle?) {
+                val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (t.isNullOrBlank()) h.postDelayed({ listen() }, 300) else heard(t)
+            }
+            override fun onError(e: Int) {
+                if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { stopSelf(); return }
+                h.postDelayed({ listen() }, if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 400L)
+            }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(b: Bundle?) {}
+            override fun onEvent(t: Int, b: Bundle?) {}
+        })
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.getString("lang", "bn-BD"))
+        rec?.startListening(i)
+    }
+
+    // নাম ধরে জাগানো: wake চালু থাকলে নাম না শুনলে কিছু করে না
+    private fun heard(t: String) {
+        if (!prefs.getBoolean("wake", true) || System.currentTimeMillis() < activeUntil) { ask(t); return }
+        val low = t.lowercase()
+        val n = Brain.names(prefs).map { it.lowercase() }.firstOrNull { low.contains(it) }
+        if (n == null) { h.postDelayed({ listen() }, 150); return }
+        val end = (low.indexOf(n) + n.length).coerceAtMost(t.length)
+        val rest = t.substring(end).trim().trimStart(',', '.', '।', '!', '?', ' ')
+        if (rest.length < 2) {
+            busy = true
+            activeUntil = System.currentTimeMillis() + 30000L
+            line("জেগেছি")
+            say("জি, বলুন") { busy = false; listen() }
+        } else ask(rest)
+    }
+
+    private fun ask(text: String) {
+        busy = true
+        line("আপনি: " + text)
+        val screen = AmyAccess.inst?.screenText() ?: "(Accessibility বন্ধ)"
+        val bat = try { getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (e: Exception) { -1 }
+        val now = SimpleDateFormat("EEEE d MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
+        hist.put(Brain.msg("user", text + "\n[সময়: " + now + ", ব্যাটারি: " + bat + "%, স্ক্রিন: " + screen + "]"))
+        thread {
+            var reply = ""
+            var acts = JSONArray()
+            try {
+                val txt = Brain.call(prefs, Brain.voiceSys(Brain.name(prefs)), hist, true)
+                val o = JSONObject(txt.trim().removePrefix("```json").removeSuffix("```").trim())
+                reply = o.optString("say")
+                acts = o.optJSONArray("actions") ?: JSONArray()
+                hist.put(Brain.msg("model", txt))
+            } catch (e: Exception) {
+                reply = if (e.message == "key") "আগে অ্যাপ খুলে Gemini key দিন।"
+                else "সমস্যা হয়েছে। " + (e.message ?: "").take(100)
+                hist.remove(hist.length() - 1)
+            }
+            while (hist.length() > 10) { hist.remove(0); hist.remove(0) }
+            h.post { respond(reply, acts) }
+        }
+    }
+
+    private fun respond(reply: String, acts: JSONArray) {
+        line(Brain.name(prefs) + ": " + reply)
+        var pending = 2
+        fun done() {
+            pending--
+            if (pending == 0) {
+                activeUntil = System.currentTimeMillis() + 30000L
+                busy = false
+                listen()
+            }
+        }
+        say(reply) { done() }
+        runActs(acts, 0) { done() }
+    }
+
+    private fun say(t: String, cb: () -> Unit) {
+        if (!ttsOk || t.isBlank()) { cb(); return }
+        val l = when {
+            Regex("[\u0980-\u09FF]").containsMatchIn(t) -> Locale("bn", "BD")
+            Regex("[\u0900-\u097F]").containsMatchIn(t) -> Locale("hi", "IN")
+            Regex("[\u0600-\u06FF]").containsMatchIn(t) -> Locale("ar")
+            else -> Locale.US
+        }
+        tts?.language = l
+        ttsDone = cb
+        tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u")
+    }
+
+    private fun acc(): AmyAccess? {
+        val a = AmyAccess.inst
+        if (a == null) say("Accessibility চালু করুন।") {}
+        return a
+    }
+
+    private fun go(i: Intent) { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+
+    private fun runActs(a: JSONArray, i: Int, done: () -> Unit) {
+        if (i >= a.length()) { done(); return }
+        val o = a.optJSONObject(i) ?: JSONObject()
+        var d = 1200L
+        try {
+            when (o.optString("t")) {
+                "open" -> { openApp(o.optString("app")); d = 2500L }
+                "call" -> call(o.optString("who"))
+                "sms" -> sms(o.optString("who"), o.optString("text"))
+                "alarm" -> go(Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, o.optInt("h"))
+                    .putExtra(AlarmClock.EXTRA_MINUTES, o.optInt("m"))
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, o.optString("label"))
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+                "timer" -> go(Intent(AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(AlarmClock.EXTRA_LENGTH, o.optInt("sec"))
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+                "url" -> {
+                    val u = o.optString("u")
+                    val link = if (u.startsWith("http")) u else "https://www.google.com/search?q=" + Uri.encode(u)
+                    go(Intent(Intent.ACTION_VIEW, Uri.parse(link))); d = 2500L
+                }
+                "maps" -> { go(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(o.optString("q"))))); d = 2500L }
+                "scroll" -> acc()?.swipe(o.optString("dir", "down"))
+                "tap" -> acc()?.tapText(o.optString("text"))
+                "type" -> acc()?.typeText(o.optString("text"))
+                "back" -> acc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                "home" -> acc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                "global" -> acc()?.global(o.optString("a"))
+                "torch" -> {
+                    val cm = getSystemService(CameraManager::class.java)
+                    cm.setTorchMode(cm.cameraIdList[0], o.optBoolean("on", true))
+                }
+                "volume" -> {
+                    val am = getSystemService(AudioManager::class.java)
+                    val s = AudioManager.STREAM_MUSIC
+                    if (o.has("pct")) am.setStreamVolume(s, am.getStreamMaxVolume(s) * o.optInt("pct") / 100, AudioManager.FLAG_SHOW_UI)
+                    else when (o.optString("dir")) {
+                        "up" -> am.adjustStreamVolume(s, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                        "down" -> am.adjustStreamVolume(s, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                        "mute" -> am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                    }
+                }
+                "settings" -> {
+                    val act = when (o.optString("page")) {
+                        "wifi" -> Settings.ACTION_WIFI_SETTINGS
+                        "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+                        "display" -> Settings.ACTION_DISPLAY_SETTINGS
+                        "sound" -> Settings.ACTION_SOUND_SETTINGS
+                        "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+                        "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+                        "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+                        else -> Settings.ACTION_SETTINGS
+                    }
+                    go(Intent(act))
+                }
+                "camera" -> { go(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); d = 2000L }
+                "wait" -> d = o.optLong("sec", 2) * 1000L
+            }
+        } catch (e: Exception) {}
+        h.postDelayed({ runActs(a, i + 1, done) }, d)
+    }
+
+    private fun openApp(name: String) {
+        val pm = packageManager
+        val q = name.lowercase().replace(" ", "")
+        val li = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val m = pm.queryIntentActivities(li, 0).firstOrNull {
+            it.loadLabel(pm).toString().lowercase().replace(" ", "").contains(q)
+        } ?: return
+        val i = pm.getLaunchIntentForPackage(m.activityInfo.packageName) ?: return
+        go(i)
+    }
+
+    private fun numberFor(who: String): String {
+        if (who.none { it.isLetter() }) return who.filter { it.isDigit() || it == '+' }
+        var num = ""
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.NUMBER), Phone.DISPLAY_NAME + " LIKE ?",
+                arrayOf("%" + who + "%"), null)?.use { if (it.moveToFirst()) num = it.getString(0) }
+        }
+        return num
+    }
+
+    private fun call(who: String) {
+        val num = numberFor(who)
+        if (num.isEmpty()) return
+        val act = if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
+            Intent.ACTION_CALL else Intent.ACTION_DIAL
+        go(Intent(act, Uri.parse("tel:" + Uri.encode(num))))
+    }
+
+    private fun sms(who: String, text: String) {
+        val num = numberFor(who)
+        if (num.isEmpty() || text.isBlank()) return
+        if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return
+        val sm = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+        sm.sendMultipartTextMessage(num, null, sm.divideMessage(text), null, null)
+    }
+
+    override fun onDestroy() {
+        running = false
+        alive = false
+        rec?.destroy()
+        tts?.shutdown()
+        try { wl?.release() } catch (e: Exception) {}
+        super.onDestroy()
+    }
+}
+=====FILE app/src/main/java/com/amy/assistant/ChatActivity.kt=====
+package com.amy.assistant
+
+import android.app.Activity
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import kotlin.concurrent.thread
+
+class ChatActivity : Activity() {
+    private val hist = JSONArray()
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        val p = getSharedPreferences("amy", 0)
+        val name = Brain.name(p)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Color.parseColor("#2A1630"))
+        root.setPadding(24, 60, 24, 24)
+
+        val log = TextView(this)
+        log.setTextColor(Color.parseColor("#FDE7EF"))
+        log.textSize = 16f
+        log.text = name + "-র সাথে চ্যাট। এখানে লিখে কথা বলুন।\n"
+        val sv = ScrollView(this)
+        sv.addView(log)
+        root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val et = EditText(this)
+        et.hint = "এখানে লিখুন"
+        et.setTextColor(Color.WHITE)
+        et.setHintTextColor(Color.GRAY)
+        row.addView(et, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val send = Button(this)
+        send.text = "পাঠান"
+        row.addView(send)
+        root.addView(row)
+
+        send.setOnClickListener {
+            val t = et.text.toString().trim()
+            if (t.isEmpty()) return@setOnClickListener
+            et.setText("")
+            log.append("\nআপনি: " + t + "\n")
+            hist.put(Brain.msg("user", t))
+            while (hist.length() > 20) { hist.remove(0); hist.remove(0) }
+            thread {
+                val r = try { Brain.call(p, Brain.chatSys(name), hist, false) } catch (e: Exception) { null }
+                runOnUiThread {
+                    if (r == null) {
+                        hist.remove(hist.length() - 1)
+                        log.append("\n(সমস্যা হয়েছে। key বা নেট দেখুন)\n")
+                    } else {
+                        hist.put(Brain.msg("model", r))
+                        log.append("\n" + name + ": " + r + "\n")
+                    }
+                    sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+                }
+            }
+        }
+        setContentView(root)
+    }
+}
+=====FILE app/src/main/java/com/amy/assistant/MainActivity.kt=====
+package com.amy.assistant
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import kotlin.concurrent.thread
+import org.json.JSONArray
+
+class MainActivity : Activity() {
+    private val langs = listOf(
+        "বাংলা" to "bn-BD", "हिन्दी" to "hi-IN", "English" to "en-US",
+        "اردو" to "ur-PK", "العربية" to "ar-SA", "தமிழ்" to "ta-IN"
+    )
+    private lateinit var p: SharedPreferences
+    private lateinit var info: TextView
+    private lateinit var live: TextView
+    private lateinit var status: TextView
+    private lateinit var mic: Button
+    private lateinit var names: EditText
+    private lateinit var key: EditText
+    private lateinit var model: EditText
+    private lateinit var sp: Spinner
+    private lateinit var wake: CheckBox
+    private var lines = ""
+
+    private fun save() {
+        p.edit()
+            .putString("names", names.text.toString().trim().ifEmpty { "Amy, এমি" })
+            .putString("key", key.text.toString().trim())
+            .putString("model", model.text.toString().trim().ifEmpty { "gemini-flash-latest" })
+            .putString("lang", langs[sp.selectedItemPosition].second)
+            .putBoolean("wake", wake.isChecked).apply()
+    }
+
+    private fun ok(b: Boolean) = if (b) "✓ " else "✗ "
+
+    private fun refresh() {
+        fun g(perm: String) = checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val notif = if (Build.VERSION.SDK_INT >= 33) g(Manifest.permission.POST_NOTIFICATIONS) else true
+        info.text = ok(!p.getString("key", "").isNullOrEmpty()) + "Gemini key\n" +
+            ok(g(Manifest.permission.RECORD_AUDIO)) + "মাইক্রোফোন\n" +
+            ok(g(Manifest.permission.CALL_PHONE)) + "কল\n" +
+            ok(g(Manifest.permission.READ_CONTACTS)) + "কন্টাক্ট\n" +
+            ok(g(Manifest.permission.SEND_SMS)) + "SMS\n" +
+            ok(notif) + "নোটিফিকেশন\n" +
+            ok(Settings.canDrawOverlays(this)) + "অন্য অ্যাপের উপরে দেখানো\n" +
+            ok(AmyAccess.inst != null) + "Accessibility\n" +
+            ok(pm.isIgnoringBatteryOptimizations(packageName)) + "ব্যাটারি Unrestricted"
+        mic.text = if (AmyService.alive) "⏹  বন্ধ করুন" else "🎤  চালু করুন"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+        AmyService.onLine = { s -> lines = (lines + "\n" + s).takeLast(400); live.text = lines }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        AmyService.onLine = null
+    }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        p = getSharedPreferences("amy", 0)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(40, 60, 40, 60)
+        val sv = ScrollView(this)
+        sv.setBackgroundColor(Color.parseColor("#2A1630"))
+        sv.addView(root)
+
+        fun tv(t: String, sz: Float): TextView {
+            val v = TextView(this)
+            v.text = t; v.textSize = sz
+            v.setTextColor(Color.parseColor("#FDE7EF"))
+            v.setPadding(0, 24, 0, 8)
+            return v
+        }
+        fun btn(t: String, f: () -> Unit): Button {
+            val v = Button(this)
+            v.text = t; v.isAllCaps = false
+            v.setOnClickListener { f() }
+            return v
+        }
+        fun field(hint: String, value: String, secret: Boolean): EditText {
+            val e = EditText(this)
+            e.hint = hint; e.setText(value)
+            e.setTextColor(Color.WHITE); e.setHintTextColor(Color.GRAY)
+            e.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_CLASS_TEXT
+            return e
+        }
+
+        // মাইক্রোফোন
+        mic = btn("🎤  চালু করুন") {
+            if (AmyService.alive) {
+                stopService(Intent(this, AmyService::class.java))
+                status.text = "বন্ধ।"
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                status.text = "আগে নিচের ধাপ ২-এ মাইক্রোফোনের অনুমতি দিন।"
+            } else {
+                save()
+                startForegroundService(Intent(this, AmyService::class.java))
+                status.text = "চালু হয়েছে। এখন অ্যাপ থেকে বেরিয়ে যেতে পারেন। নাম ধরে ডাকলে সাড়া দেবে।"
+            }
+            window.decorView.postDelayed({ refresh() }, 600)
+        }
+        mic.textSize = 22f
+        mic.setPadding(0, 40, 0, 40)
+        root.addView(tv("Amy", 30f))
+        root.addView(mic)
+        status = tv("", 14f)
+        root.addView(status)
+        live = tv("", 15f)
+        root.addView(live)
+        root.addView(btn("চ্যাট খুলুন (লিখে কথা বলুন)") { startActivity(Intent(this, ChatActivity::class.java)) })
+
+        // ধাপ ১
+        root.addView(tv("ধাপ ১: নাম, key, ভাষা", 17f))
+        names = field("ডাকার নাম (কমা দিয়ে একাধিক)", p.getString("names", "Amy, এমি") ?: "Amy, এমি", false)
+        key = field("Google AI Studio key", p.getString("key", "") ?: "", true)
+        model = field("মডেল", p.getString("model", "gemini-flash-latest") ?: "gemini-flash-latest", false)
+        sp = Spinner(this)
+        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, langs.map { it.first })
+        sp.setSelection(langs.indexOfFirst { it.second == p.getString("lang", "bn-BD") }.coerceAtLeast(0))
+        wake = CheckBox(this)
+        wake.text = "নাম ধরে ডাকলে জাগবে (বন্ধ থাকলে সবসময় সব কথা শুনবে)"
+        wake.setTextColor(Color.parseColor("#FDE7EF"))
+        wake.isChecked = p.getBoolean("wake", true)
+        root.addView(names); root.addView(key); root.addView(model); root.addView(sp); root.addView(wake)
+        root.addView(btn("সংরক্ষণ ও key পরীক্ষা") {
+            save(); refresh()
+            status.text = "পরীক্ষা চলছে..."
+            thread {
+                val r = try {
+                    Brain.call(p, "Reply with OK", JSONArray().put(Brain.msg("user", "hi")), false)
+                    "key ঠিক আছে ✓"
+                } catch (e: Exception) { "সমস্যা: " + (e.message ?: "").take(120) }
+                runOnUiThread { status.text = r }
+            }
+        })
+
+        // ধাপ ২
+        root.addView(tv("ধাপ ২: অনুমতি (প্রতিটি চাপুন)", 17f))
+        root.addView(btn("মাইক, কল, কন্টাক্ট, SMS, নোটিফিকেশন") {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
+                Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS)
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 1)
+        })
+        root.addView(btn("অন্য অ্যাপের উপরে দেখানো চালু করুন") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+        })
+        root.addView(btn("Accessibility চালু করুন (Amy বাছুন)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        root.addView(btn("ব্যাটারি Unrestricted করুন") {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName)))
+        })
+        info = tv("", 15f)
+        root.addView(info)
+        setContentView(sv)
+    }
+
+    override fun onRequestPermissionsResult(c: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(c, perms, res)
+        refresh()
+    }
+}
