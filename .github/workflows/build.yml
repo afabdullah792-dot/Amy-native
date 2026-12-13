@@ -18,11 +18,16 @@ jobs:
           import re, os, glob
           f = sorted(glob.glob('amy-project*.txt'))[-1]
           s = open(f, encoding='utf-8').read()
-          for m in re.finditer(r'^=====FILE (.+?)=====\n(.*?)(?=^=====FILE |\Z)', s, re.S | re.M):
+          for m in re.finditer(r'^=====FILE (.+?)=====\n(.*?)(?=^=====FILE |\Z)', s, re.M | re.S):
               p = m.group(1).strip()
               os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
               open(p, 'w', encoding='utf-8').write(m.group(2))
           EOF
+      - name: Icon
+        run: |
+          mkdir -p app/src/main/res/mipmap-xxxhdpi
+          cp icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          sed -i -E 's/android:(icon|roundIcon)="[^"]*"//g; s/<application/<application android:icon="@mipmap\/ic_launcher"/' app/src/main/AndroidManifest.xml
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
